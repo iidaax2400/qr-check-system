@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QR照合 現場版</title>
+  <script src="https://unpkg.com/html5-qrcode"></script>
+  <style>
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: #111;
+      color: #fff;
+    }
+    header {
+      padding: 14px;
+      text-align: center;
+      font-size: 22px;
+      font-weight: bold;
+      background: #222;
+    }
+    main {
+      max-width: 560px;
+      margin: auto;
+      padding: 12px;
+    }
+    #status {
+      border-radius: 18px;
+      padding: 24px 12px;
+      text-align: center;
+      font-size: 30px;
+      font-weight: bold;
+      margin-bottom: 12px;
+      background: #444;
+      line-height: 1.35;
+    }
+    #status.label { background: #1f4e79; }
+    #status.product { background: #806000; }
+    #status.ok { background: #008a3d; }
+    #status.ng { background: #c00000; }
+    #reader {
+      background: #fff;
+      border-radius: 14px;
+      overflow: hidden;
+      margin-bottom: 12px;
+    }
+    .box {
+      background: #222;
+      border-radius: 12px;
+      padding: 12px;
+      margin-bottom: 10px;
+      font-size: 16px;
+      word-break: break-all;
+    }
+    .box b {
+      display: block;
+      color: #bbb;
+      margin-bottom: 4px;
+      font-size: 14px;
+    }
+    button {
+      width: 100%;
+      border: 0;
+      border-radius: 12px;
+      padding: 15px;
+      font-size: 19px;
+      font-weight: bold;
+      margin-top: 8px;
+      background: #666;
+      color: white;
+    }
+    .small {
+      color: #bbb;
+      font-size: 13px;
+      line-height: 1.5;
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+<header>QR照合 現場版</header>
+
+<main>
+  <div id="status" class="label">荷札を読んでください</div>
+
+  <div id="reader"></div>
+
+  <div class="box">
+    <b>荷札品番</b>
+    <span id="labelCode">未読取</span>
+  </div>
+
+  <div class="box">
+    <b>製品QR 抽出品番</b>
+    <span id="productCode">未読取</span>
+  </div>
+
+  <button onclick="resetCycle()">手動で次へ</button>
+  <button onclick="restartCamera()">カメラ再起動</button>
+
+  <div class="small">
+    操作は基本的に不要です。荷札QR → 製品QR の順にかざしてください。<br>
+    一致・不一致の判定後、約2秒で自動的に次の照合へ戻ります。
+  </div>
+</main>
+
+<script>
+let mode = "label"; // label -> product
+let labelText = "";
+let productText = "";
+let lastReadText = "";
+let lastReadAt = 0;
+let scanner = null;
+let judging = false;
+
+function getProductCodeFromQr(qrText) {
+  const text = qrText || "";
+  if (text.length <= 8) return "";
+  return text.substring(8).trim().split(/\s+/)[0];
+}
+
+function setStatus(text, cls) {
+  const el = document.getElementById("status");
+  el.className = cls || "";
+  el.innerHTML = text;
+}
+
+function beep(freq, duration, repeat=1) {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    for (let i = 0; i < repeat; i++) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = freq;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      const start = ctx.currentTime + i * 0.22;
+      osc.start(start);
+      gain.gain.setValueAtTime(0.18, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + duration / 1000);
+      osc.stop(start + duration / 1000);
+    }
+  } catch(e) {}
+}
+
+function okSound() { beep(880, 120, 2); }
+function ngSound() { beep(180, 550, 1); }
+
+function resetCycle() {
+  mode = "label";
+  labelText = "";
+  productText = "";
+  judging = false;
+  lastReadText = "";
+  lastReadAt = 0;
+  document.getElementById("labelCode").textContent = "未読取";
+  document.getElementById("productCode").textContent = "未読取";
+  setStatus("荷札を読んでください", "label");
+}
+
+function judge() {
+  const labelCode = (labelText || "").trim();
+  const productCode = getProductCodeFromQr(productText);
+
+  document.getElementById("productCode").textContent = productCode || "抽出できません";
+
+  judging = true;
+
+  if (labelCode && productCode && labelCode === productCode) {
+    setStatus("一致<br>" + productCode, "ok");
+    okSound();
+  } else {
+    setStatus("不一致<br>荷札：" + (labelCode || "なし") + "<br>製品：" + (productCode || "なし"), "ng");
+    ngSound();
+  }
+
+  setTimeout(resetCycle, 2000);
+}
+
+function onScan(decodedText) {
+  const now = Date.now();
+
+  // 同じQRを連続検出した場合の二重読取防止
+  if (decodedText === lastReadText && now - lastReadAt < 1200) return;
+  lastReadText = decodedText;
+  lastReadAt = now;
+
+  if (judging) return;
+
+  if (mode === "label") {
+    labelText = decodedText;
+    const labelCode = labelText.trim();
+    document.getElementById("labelCode").textContent = labelCode;
+    setStatus("製品を読んでください", "product");
+    mode = "product";
+    beep(660, 80, 1);
+    return;
+  }
+
+  if (mode === "product") {
+    productText = decodedText;
+    judge();
+  }
+}
+
+function startCamera() {
+  scanner = new Html5Qrcode("reader");
+  const config = {
+    fps: 10,
+    qrbox: { width: 260, height: 260 },
+    experimentalFeatures: { useBarCodeDetectorIfSupported: true }
+  };
+
+  scanner.start(
+    { facingMode: "environment" },
+    config,
+    onScan,
+    () => {}
+  ).then(() => {
+    resetCycle();
+  }).catch(() => {
+    setStatus("カメラを起動できません<br>HTTPSまたは権限を確認", "ng");
+  });
+}
+
+async function restartCamera() {
+  try {
+    if (scanner) await scanner.stop();
+  } catch(e) {}
+  document.getElementById("reader").innerHTML = "";
+  startCamera();
+}
+
+window.addEventListener("load", startCamera);
+</script>
+</body>
+</html>
